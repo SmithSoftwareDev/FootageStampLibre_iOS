@@ -1,0 +1,63 @@
+name: SW1 portable Swift qualification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sw1-portable
+  cancel-in-progress: false
+jobs:
+  qualification:
+    if: github.event.repository.private == false && github.repository == 'SmithSoftwareDev/FootageStampLibre_iOS' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Fetch reviewed public commit without credentials
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_SERVER_URL" = https://github.com
+          test "$GITHUB_REPOSITORY" = SmithSoftwareDev/FootageStampLibre_iOS
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+          cd "$GITHUB_WORKSPACE"
+          git init --quiet
+          git -c credential.helper= fetch --quiet --depth=1 --no-tags \
+            "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          printf 'SW1 checkout=%s tree=%s\n' "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')"
+          printf 'SW1 run=%s attempt=%s image=%s image_version=%s\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          git ls-files
+          echo '27ba3a0ad2dd6a97de9497596e161b41bf0931c4b0f51d3394fe8c9d74ea0854  qualification/FootageStamp_SW1_Debian.zip' | sha256sum -c -
+      - name: Run exact kit and retain full synthetic result in logs
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/sw1-ci.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          cp -- qualification/FootageStamp_SW1_Debian.zip "$work/"
+          cd "$work"
+          echo '27ba3a0ad2dd6a97de9497596e161b41bf0931c4b0f51d3394fe8c9d74ea0854  FootageStamp_SW1_Debian.zip' | sha256sum -c -
+          # No repository secrets, Actions context, token, or user input passed to the kit.
+          set +e
+          env -i PATH="$PATH" HOME="$HOME" TMPDIR="$RUNNER_TEMP" LANG=C.UTF-8 \
+            /usr/bin/python3 -I -B FootageStamp_SW1_Debian.zip
+          rc=$?
+          set -e
+          printf 'SW1 kit exit=%d\n' "$rc"
+          # Export the original receipt even on a failed or blocked run. Its public
+          # contents must be reviewed synthetic evidence only.
+          if test -f FootageStamp_SW1_Results.zip; then
+            /usr/bin/python3 -I -B "$GITHUB_WORKSPACE/qualification/receipt_log.py" emit FootageStamp_SW1_Results.zip
+          else
+            echo "SW1 missing receipt; preserve logs and hold acceptance."
+            exit 1
+          fi
+          echo '27ba3a0ad2dd6a97de9497596e161b41bf0931c4b0f51d3394fe8c9d74ea0854  FootageStamp_SW1_Debian.zip' | sha256sum -c -
+          exit "$rc"
