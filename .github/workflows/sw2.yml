@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: SW2 strict v1 synthetic qualification
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Full approved main commit SHA
+        type: string
+        required: true
+permissions: {}
+concurrency:
+  group: sw2-strict-v1
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'SmithSoftwareDev/FootageStampLibre_iOS' &&
+      github.repository_id == '1513128855' && github.repository_owner_id == '371015829' &&
+      github.event.repository.visibility == 'public' && github.event.repository.private == false &&
+      github.event.repository.default_branch == 'main' && github.ref == 'refs/heads/main' &&
+      github.sha == inputs.reviewed_sha && github.workflow_sha == github.sha &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check exact public objects and run isolated SW2 once
+        shell: bash
+        env:
+          APPROVED_SHA: ${{ inputs.reviewed_sha }}
+          HOST_CLASS: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_SERVER_URL" = https://github.com
+          test "$GITHUB_REPOSITORY" = SmithSoftwareDev/FootageStampLibre_iOS
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$HOST_CLASS" = github-hosted
+          test "$RUNNER_OS/$RUNNER_ARCH" = Linux/X64
+          test "$ImageOS" = ubuntu24
+          [[ "$ImageVersion" =~ ^[0-9.]+$ ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$APPROVED_SHA"
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/sw2.yml@refs/heads/main"
+          base=722ad15b2267656877b4ab6bbbde23ec208d0c11
+          kit=qualification/FootageStamp_SW2.zip
+          wf=.github/workflows/sw2.yml
+          dir="$(mktemp -d "$RUNNER_TEMP/sw2.XXXXXXXX")"
+          trap 'rm -rf -- "$dir"' EXIT
+          mkdir "$dir/home"
+          cd "$dir"
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+          git init --bare --quiet repo
+          export GIT_DIR="$dir/repo"
+          git -c credential.helper= fetch --quiet --no-tags --depth=2 \
+            "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "$GITHUB_SHA^@")" = "$base"
+          test "$(git rev-parse "$base^{tree}")" = d57d7331079f162dd453f201e3c07a6318da4104
+          test "$(git diff-tree -r --no-commit-id --no-renames --name-status "$base" "$GITHUB_SHA")" = "$(printf 'A\t%s\nA\t%s' "$wf" "$kit")"
+          for path in "$wf" "$kit"; do
+            test "$(git ls-tree "$GITHUB_SHA" -- "$path" | cut -c1-11)" = '100644 blob'
+          done
+          tree="$(git rev-parse "$GITHUB_SHA^{tree}")"
+          workflow="$(git cat-file blob "$GITHUB_SHA:$wf" | sha256sum | cut -d' ' -f1)"
+          git cat-file blob "$GITHUB_SHA:$kit" > kit.zip
+          pin='5d50241305e7e7147c9086e3af3f329c1a9f652559361ff0dfd940cfc8f90c5c  kit.zip'
+          echo "$pin" | sha256sum --check -
+          printf 'SW2 source %s %s %s %s %s\n' "$GITHUB_SHA" "$tree" "$workflow" "$GITHUB_RUN_ID" "$ImageVersion"
+          rc=0
+          env -i PATH="$PATH" HOME="$dir/home" TMPDIR="$dir" LANG=C.UTF-8 \
+            /usr/bin/python3 -I -B kit.zip --run "$GITHUB_SHA" "$tree" "$workflow" \
+            "$GITHUB_RUN_ID" "$ImageOS" "$ImageVersion" || rc=$?
+          echo "$pin" | sha256sum --check -
+          printf 'SW2 process exit %d\n' "$rc"
+          exit "$rc"
