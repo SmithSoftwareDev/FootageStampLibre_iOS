@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Native Point A synthetic player observations
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Full separately approved main commit SHA
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: fsl-native-a
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'SmithSoftwareDev/FootageStampLibre_iOS' &&
+      github.repository_id == '1513128855' && github.repository_owner_id == '371015829' &&
+      github.event.repository.visibility == 'public' && github.event.repository.private == false &&
+      github.event.repository.default_branch == 'main' && github.ref == 'refs/heads/main' &&
+      github.sha == inputs.reviewed_sha && github.workflow_sha == github.sha &&
+      github.run_number == '1' && github.run_attempt == '1'
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - name: Verify reviewed objects and measure once
+        shell: bash
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+          APPROVED_SHA: ${{ inputs.reviewed_sha }}
+          HOST_CLASS: ${{ runner.environment }}
+          FSL_KIT: 88f00549628e9fcc06e5d2d7ef974891360c10ee0f322e6bb60206290eed1c35
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1
+          exec >/dev/null 2>&1
+          stage=identity
+          trap 'rc=$?; if test "$rc" != 0; then printf "FSL-STOP %s %d\n" "$stage" "$rc" >&3; fi' EXIT
+          test "$GITHUB_SERVER_URL" = https://github.com
+          test "$GITHUB_REPOSITORY" = SmithSoftwareDev/FootageStampLibre_iOS
+          test "$GITHUB_EVENT_NAME/$GITHUB_REF/$GITHUB_RUN_ATTEMPT" = workflow_dispatch/refs/heads/main/1
+          test "$HOST_CLASS/$RUNNER_OS/$RUNNER_ARCH" = github-hosted/macOS/ARM64
+          test "$(uname -m)" = arm64
+          [[ "$ImageOS" = macos26 || "$ImageOS" = macos26-arm64 ]]
+          test "$ImageVersion" = 20261215.0569.1
+          test -d "$DEVELOPER_DIR"
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$GITHUB_SHA" = "$APPROVED_SHA"
+          test "$GITHUB_RUN_NUMBER" = 1
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/native-point-a.yml@refs/heads/main"
+          base=162f5ce7b3d0939ee51fa7c284fc0dde6519ca80
+          kit=qualification/FootageStamp_Native_Point_A.zip
+          wf=.github/workflows/native-point-a.yml
+          dir="$(mktemp -d "$RUNNER_TEMP/native-a.XXXXXXXX")"
+          cd "$dir"
+          stage=objects
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+          git init --quiet --bare repo
+          export GIT_DIR="$dir/repo"
+          python3 -I -B -c 'import subprocess,sys; subprocess.run(sys.argv[1:],timeout=60,check=True)' git -c credential.helper= fetch --quiet --no-tags --depth=2 "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "$GITHUB_SHA^@")" = "$base"
+          test "$(git rev-parse "$base^{tree}")" = 66fe853523d7d7b7de4e8e9764bd957a47a198c6
+          test "$(git diff-tree -r --no-commit-id --no-renames --name-status "$base" "$GITHUB_SHA")" = "$(printf 'A\t%s\nA\t%s' "$wf" "$kit")"
+          for path in "$wf" "$kit"; do
+            test "$(git ls-tree "$GITHUB_SHA" -- "$path" | cut -c1-11)" = '100644 blob'
+          done
+          FSL_TREE="$(git rev-parse "$GITHUB_SHA^{tree}")"
+          FSL_WORKFLOW="$(git cat-file blob "$GITHUB_SHA:$wf" | shasum -a 256 | cut -d' ' -f1)"
+          export FSL_TREE FSL_WORKFLOW
+          git cat-file blob "$GITHUB_SHA:$kit" > kit.zip
+          test "$(shasum -a 256 kit.zip | cut -d' ' -f1)" = "$FSL_KIT"
+          stage=kit
+          unpack_kit() {
+          test "$(shasum -a 256 kit.zip | cut -d' ' -f1)" = "$FSL_KIT"
+          python3 -I -B - "$1" <<'PY'
+          import sys,zipfile,stat,pathlib,hashlib,os
+          if not (3,10) <= sys.version_info[:2] < (4,0): raise SystemExit('Python version')
+          with zipfile.ZipFile('kit.zip') as z:
+              members=z.infolist()
+              if len(members)!=30 or len(set(x.filename.lower() for x in members))!=30 or sum(x.file_size for x in members)>4194304:raise SystemExit('inventory')
+              for x in members:
+                  n=x.filename
+                  if n!=x.orig_filename or not n.isascii() or not stat.S_ISREG(x.external_attr>>16) or x.flag_bits&1 or '\\' in n or ':' in n or any(v in ('','.','..') for v in n.split('/')):raise SystemExit('entry')
+                  p=pathlib.Path(sys.argv[1])/n
+                  p.parent.mkdir(parents=True,exist_ok=True)
+                  with p.open('xb') as f:f.write(z.read(x))
+                  p.chmod(0o400)
+          PY
+          }
+          unpack_kit input
+          export FSL_MANIFEST=62ef83724876fb14d990c10c7f98c7b03b7c8fabddc7a0b31389e972947fd2d8
+          unset GIT_DIR
+          stage=collector
+          code=0
+          python3 -I -B input/point.py --hosted "$dir/evidence" > reviewed.out 2> private.err 3>&- || code=$?
+          test "$(shasum -a 256 kit.zip | cut -d' ' -f1)" = "$FSL_KIT"
+          test ! -s reviewed.out
+          if test "$code" = 0; then test ! -s private.err; fi
+          stage=projection
+          unpack_kit judge
+          projected=0
+          python3 -I -B judge/point.py --project "$dir/evidence" "$code" "$dir/input" >&3 || projected=$?
+          if test "$projected" -gt 1; then exit 2; fi
+          stage=incomplete
+          test "$code" = 0 && test "$projected" = 0
