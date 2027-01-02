@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: SW4 portable parity
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Independently verified main commit (40 lowercase hex)
+        required: true
+        type: string
+permissions: {}
+jobs:
+  parity:
+    if: github.run_number == '1' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Verify route and execute one bounded pair
+        shell: bash
+        env:
+          EXPECT: ${{ inputs.reviewed_sha }}
+          IDENT: ${{ github.repository_id }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
+          MACHINE: ${{ runner.environment }}
+          ARCH: ${{ runner.arch }}
+          OS: ${{ runner.os }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          umask 077
+          phase=policy
+          trap 'echo "SW4 stage stopped at $phase"' ERR
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_RUN_NUMBER" = 1
+          test "$GITHUB_REPOSITORY" = SmithSoftwareDev/FootageStampLibre_iOS
+          test "$IDENT" = 1513128855
+          test "$VISIBILITY" = public
+          test "$GITHUB_REF" = refs/heads/main
+          test "$MACHINE" = github-hosted
+          test "$OS/$ARCH" = Linux/X64
+          [[ "$EXPECT" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECT"
+          phase=parent
+          base=a612105fd21bf1593fd66fdfcda9550b5209354a
+          kit=qualification/FootageStamp_SW4.zip
+          digest=a86389cc94241c2eb1c87bdeec7a569d0324c235d97c3be2c6937578ab12bd7d
+          private_dir=$(mktemp -d)
+          cd "$private_dir"
+          git init -q --bare depot 2>/dev/null
+          repo() { git --git-dir=depot "$@" 2>/dev/null; }
+          repo fetch --quiet --depth=2 --no-tags "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/main
+          actual=$(repo rev-parse FETCH_HEAD)
+          test "$actual" = "$EXPECT"
+          parents=$(repo show -s --format=%P "$EXPECT")
+          test "$parents" = "$base"
+          tree=$(repo rev-parse "$base^{tree}")
+          test "$tree" = 4add8e609cab815ce51d537f21d55bcfcc8bb775
+          changed=$(repo diff --name-only "$base" "$EXPECT")
+          test "$changed" = "$(printf '%s\n' .github/workflows/sw4.yml "$kit")"
+          modes=$(repo ls-tree "$EXPECT" "$kit" .github/workflows/sw4.yml | grep -c '^100644 blob ')
+          test "$modes" = 2
+          phase=inventory
+          repo show "$EXPECT:$kit" > payload.zip
+          printf '%s  payload.zip\n' "$digest" | sha256sum --check --status
+          python3 -I -B -m zipfile -e payload.zip work 2>/dev/null
+          phase=assessment
+          env -i PATH="$PATH" ImageVersion="$ImageVersion" python3 -B work/runner.py "$EXPECT" "$GITHUB_RUN_ID" "$digest" 2>/dev/null
